@@ -12,7 +12,7 @@
 
 namespace lob {
 
-// Fixed-size 40-byte ITCH-inspired binary wire message for zero-parse-overhead replay.
+// Fixed-size 48-byte binary wire message for zero-parse-overhead replay.
 struct alignas(8) WireMessage {
   std::uint64_t seq_num   = 0;
   Timestamp     timestamp = 0;
@@ -22,8 +22,8 @@ struct alignas(8) WireMessage {
   std::uint8_t  action    = 0;  // ActionType
   std::uint8_t  side      = 0;  // Side
   std::uint8_t  type      = 0;  // OrderType
-  std::uint8_t  flags     = 0;  // Bit 0: end-of-stream sentinel
-  std::uint32_t padding   = 0;
+  std::uint8_t  flags     = 0;  // Bit 0: EOS sentinel; Bits 1-2: StpMode
+  TraderId      trader_id = kNoTraderId;
 };
 
 static_assert(sizeof(WireMessage) == 48, "WireMessage size must remain fixed at 48 bytes");
@@ -52,7 +52,8 @@ static_assert(sizeof(TapeHeader) == 40, "TapeHeader must be 40 bytes");
   m.action = static_cast<std::uint8_t>(req.action);
   m.side = static_cast<std::uint8_t>(req.side);
   m.type = static_cast<std::uint8_t>(req.type);
-  m.flags = 0;
+  m.flags = static_cast<std::uint8_t>((static_cast<std::uint8_t>(req.stp_mode) & 0x03U) << 1U);
+  m.trader_id = req.trader_id;
   return m;
 }
 
@@ -65,6 +66,8 @@ static_assert(sizeof(TapeHeader) == 40, "TapeHeader must be 40 bytes");
   req.action = static_cast<ActionType>(m.action);
   req.side = static_cast<Side>(m.side);
   req.type = static_cast<OrderType>(m.type);
+  req.stp_mode = static_cast<StpMode>((m.flags >> 1U) & 0x03U);
+  req.trader_id = m.trader_id;
   return req;
 }
 

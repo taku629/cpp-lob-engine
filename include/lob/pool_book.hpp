@@ -16,12 +16,12 @@ namespace lob {
 
 // V1 Optimized Engine: Zero-allocation hot-path L3 order book.
 // Architecture:
-//   1. Pre-allocated fixed-capacity slab (OrderNode pool) with O(1) free list.
+//   1. Pre-allocated fixed-capacity slab (OrderNode pool) with O(1) LIFO free list.
 //   2. Intrusive doubly-linked FIFO queues using 32-bit indices (cache-dense).
 //   3. Direct-indexed flat price-level array for [min_price, max_price].
 //   4. 3-level 64-bit HierarchicalBitmap (hardware TZCNT/LZCNT) for O(1) BBO & sweep.
 //   5. Open-addressed FlatOrderMap with backward-shift deletion (no tombstones).
-// Guaranteed 0 heap allocations on add/cancel/modify/match after construction.
+//   6. Full Self-Trade Prevention (STP) & zero-alloc ITCH 5.0 reduce/replace support.
 class PoolBook {
  public:
   static constexpr std::uint32_t kNullIdx = std::numeric_limits<std::uint32_t>::max();
@@ -68,9 +68,9 @@ class PoolBook {
         return cancel_order(req.order_id);
       case ActionType::Modify:
         return modify_order(req.order_id, req.price, req.qty, req.timestamp,
-                            std::forward<TradeSink>(sink));
+                            std::forward<TradeSink>(sink), req.stp_mode);
     }
-    return OrderResult{req.order_id, 0, 0, RejectReason::InvalidPrice, false, 0};
+    return OrderResult{req.order_id, 0, 0, RejectReason::InvalidPrice, false, 0, 0};
   }
 
   template <typename TradeSink = NullTradeSink>
@@ -106,11 +106,13 @@ class PoolBook {
         res.reject = RejectReason::PostOnlyWouldCross;
         return res;
       }
-      return insert_resting_single_probe(req.order_id, req.side, tick, req.qty, req.timestamp);
+      return insert_resting_single_probe(req.order_id, req.side, tick, req.qty, req.timestamp,
+                                         req.trader_id);
     }
 
     if (req.type == OrderType::Limit && !would_cross(req.side, tick)) [[likely]] {
-      return insert_resting_single_probe(req.order_id, req.side, tick, req.qty, req.timestamp);
+      return insert_resting_single_probe(req.order_id, req.side, tick, req.qty, req.timestamp,
+                                         req.trader_id);
     }
 
     // Aggressive / IOC / FOK / Market path: check duplicate before mutating book.
@@ -120,27 +122,28 @@ class PoolBook {
     }
 
     if (req.type == OrderType::FOK) {
-      if (!can_fill_completely(req.side, tick, req.qty)) {
+      if (!can_fill_completely(req, tick)) {
         res.reject = RejectReason::FokInsufficientQty;
         return res;
       }
     }
 
     Qty remaining = req.qty;
+    bool stp_halted = false;
     if (req.side == Side::Buy) {
-      match_buy(req, tick, remaining, res, sink);
+      match_buy(req, tick, remaining, res, stp_halted, sink);
     } else {
-      match_sell(req, tick, remaining, res, sink);
+      match_sell(req, tick, remaining, res, stp_halted, sink);
     }
 
-    if (remaining > 0 && req.type == OrderType::Limit) {
+    if (!stp_halted && remaining > 0 && req.type == OrderType::Limit) {
       if (free_head_ == kNullIdx) [[unlikely]] {
         res.reject = RejectReason::PoolExhausted;
         res.remaining_qty = remaining;
         res.accepted = (res.filled_qty > 0);
         return res;
       }
-      insert_resting(req.order_id, req.side, tick, remaining, req.timestamp);
+      insert_resting(req.order_id, req.side, tick, remaining, req.timestamp, req.trader_id);
       res.remaining_qty = remaining;
     } else {
       res.remaining_qty = 0;
@@ -170,9 +173,69 @@ class PoolBook {
     return res;
   }
 
+  // Partial size reduction by delta (used by ITCH 5.0 Order Executed 'E' and Order Cancel 'X').
+  OrderResult reduce_order(OrderId order_id, Qty reduce_qty) noexcept {
+    OrderResult res{};
+    res.order_id = order_id;
+
+    const std::uint32_t idx = index_.find(order_id);
+    if (idx == FlatOrderMap::kNotFound) [[unlikely]] {
+      res.reject = RejectReason::UnknownOrderId;
+      return res;
+    }
+    OrderNode& node = pool_[idx];
+    if (reduce_qty == 0) {
+      res.accepted = true;
+      res.remaining_qty = node.qty;
+      return res;
+    }
+    if (reduce_qty >= node.qty) {
+      (void)index_.erase(order_id);
+      unlink_node(idx);
+      free_node(idx);
+      res.accepted = true;
+      res.remaining_qty = 0;
+      return res;
+    }
+    node.qty -= reduce_qty;
+    PriceLevel& lvl = (node.side == Side::Buy) ? bid_levels_[node.tick] : ask_levels_[node.tick];
+    lvl.total_qty -= reduce_qty;
+    res.accepted = true;
+    res.remaining_qty = node.qty;
+    return res;
+  }
+
+  // ITCH 5.0 Order Replace 'U': atomically replaces orig_id with new_id at (new_price, new_qty).
+  template <typename TradeSink = NullTradeSink>
+  OrderResult replace_order_id(OrderId orig_id, OrderId new_id, Price new_price, Qty new_qty,
+                               Timestamp ts, TradeSink&& sink = {}) noexcept {
+    OrderResult res{};
+    res.order_id = new_id;
+    const std::uint32_t idx = index_.erase(orig_id);
+    if (idx == FlatOrderMap::kNotFound) [[unlikely]] {
+      res.reject = RejectReason::UnknownOrderId;
+      return res;
+    }
+    const Side side = pool_[idx].side;
+    const TraderId tid = pool_[idx].trader_id;
+    unlink_node(idx);
+    free_node(idx);
+
+    OrderRequest req{};
+    req.timestamp = ts;
+    req.order_id = new_id;
+    req.price = new_price;
+    req.qty = new_qty;
+    req.action = ActionType::Add;
+    req.side = side;
+    req.type = OrderType::Limit;
+    req.trader_id = tid;
+    return add_order(req, std::forward<TradeSink>(sink));
+  }
+
   template <typename TradeSink = NullTradeSink>
   OrderResult modify_order(OrderId order_id, Price new_price, Qty new_qty, Timestamp ts,
-                           TradeSink&& sink = {}) noexcept {
+                           TradeSink&& sink = {}, StpMode stp_mode = StpMode::None) noexcept {
     OrderResult res{};
     res.order_id = order_id;
 
@@ -200,7 +263,6 @@ class PoolBook {
     const std::size_t new_tick = static_cast<std::size_t>(new_price - cfg_.min_price);
 
     if (new_tick == node.tick && new_qty <= node.qty) {
-      // Queue-priority-preserving size reduction.
       const Qty delta = node.qty - new_qty;
       node.qty = new_qty;
       PriceLevel& lvl = (node.side == Side::Buy) ? bid_levels_[node.tick] : ask_levels_[node.tick];
@@ -210,8 +272,8 @@ class PoolBook {
       return res;
     }
 
-    // Cancel-replace (loses priority, may cross).
     const Side side = node.side;
+    const TraderId tid = node.trader_id;
     (void)index_.erase(order_id);
     unlink_node(idx);
     free_node(idx);
@@ -224,6 +286,8 @@ class PoolBook {
     repl.action = ActionType::Add;
     repl.side = side;
     repl.type = OrderType::Limit;
+    repl.stp_mode = stp_mode;
+    repl.trader_id = tid;
     return add_order(repl, std::forward<TradeSink>(sink));
   }
 
@@ -240,24 +304,30 @@ class PoolBook {
     return tob;
   }
 
-  [[nodiscard]] std::vector<PriceLevelSnapshot> depth(Side side, std::size_t levels) const {
-    std::vector<PriceLevelSnapshot> out;
-    out.reserve(levels);
+  // Zero-allocation L2 depth snapshot into caller-supplied buffer.
+  std::size_t top_levels_into(Side side, PriceLevelSnapshot* out,
+                              std::size_t max_levels) const noexcept {
+    std::size_t n = 0;
     if (side == Side::Buy) {
-      std::size_t tick = best_bid_tick_;
-      while (tick != kNoTick && out.size() < levels) {
+      for (std::size_t tick = best_bid_tick_; tick != kNoTick && n < max_levels;
+           tick = bid_bitmap_.find_prev(tick)) {
         const PriceLevel& lvl = bid_levels_[tick];
-        out.push_back({cfg_.min_price + static_cast<Price>(tick), lvl.total_qty, lvl.order_count});
-        tick = bid_bitmap_.find_prev(tick);
+        out[n++] = {cfg_.min_price + static_cast<Price>(tick), lvl.total_qty, lvl.order_count};
       }
     } else {
-      std::size_t tick = best_ask_tick_;
-      while (tick != kNoTick && out.size() < levels) {
+      for (std::size_t tick = best_ask_tick_; tick != kNoTick && n < max_levels;
+           tick = ask_bitmap_.find_next(tick)) {
         const PriceLevel& lvl = ask_levels_[tick];
-        out.push_back({cfg_.min_price + static_cast<Price>(tick), lvl.total_qty, lvl.order_count});
-        tick = ask_bitmap_.find_next(tick);
+        out[n++] = {cfg_.min_price + static_cast<Price>(tick), lvl.total_qty, lvl.order_count};
       }
     }
+    return n;
+  }
+
+  [[nodiscard]] std::vector<PriceLevelSnapshot> depth(Side side, std::size_t levels) const {
+    std::vector<PriceLevelSnapshot> out(levels);
+    const std::size_t n = top_levels_into(side, out.data(), levels);
+    out.resize(n);
     return out;
   }
 
@@ -265,7 +335,6 @@ class PoolBook {
   [[nodiscard]] std::size_t bid_level_count() const noexcept { return bid_level_count_; }
   [[nodiscard]] std::size_t ask_level_count() const noexcept { return ask_level_count_; }
 
-  // Deterministic L3 state checksum (bit-identical to BaselineBook::book_checksum).
   [[nodiscard]] std::uint64_t book_checksum() const noexcept {
     std::uint64_t h = 14695981039346656037ULL;
     for (std::size_t tick = best_bid_tick_; tick != kNoTick; tick = bid_bitmap_.find_prev(tick)) {
@@ -288,13 +357,10 @@ class PoolBook {
     return h;
   }
 
-  // Deep internal invariant verifier (used in tests/fuzzing).
   [[nodiscard]] bool verify_invariants() const noexcept {
-    // 1. Uncrossed BBO
     if (best_bid_tick_ != kNoTick && best_ask_tick_ != kNoTick) {
       if (best_bid_tick_ >= best_ask_tick_) return false;
     }
-    // 2. Cached BBO matches bitmaps
     if (best_bid_tick_ != bid_bitmap_.find_last()) return false;
     if (best_ask_tick_ != ask_bitmap_.find_first()) return false;
 
@@ -347,7 +413,7 @@ class PoolBook {
  private:
   static constexpr std::size_t kNoTick = HierarchicalBitmap::kNone;
 
-  // Compact 40-byte intrusive node (fits 1.6 nodes per cache line; no heap pointers).
+  // Compact 48-byte intrusive node (zero heap pointers).
   struct OrderNode {
     OrderId       id        = kInvalidOrderId;
     Qty           qty       = 0;
@@ -355,6 +421,7 @@ class PoolBook {
     std::uint32_t tick      = 0;
     std::uint32_t prev      = kNullIdx;
     std::uint32_t next      = kNullIdx;
+    TraderId      trader_id = kNoTraderId;
     Side          side      = Side::Buy;
   };
 
@@ -406,29 +473,63 @@ class PoolBook {
     return best_bid_tick_ != kNoTick && tick <= best_bid_tick_;
   }
 
-  [[nodiscard]] bool can_fill_completely(Side side, std::size_t limit_tick,
-                                         Qty need) const noexcept {
+  [[nodiscard]] bool can_fill_completely(const OrderRequest& req,
+                                         std::size_t limit_tick) const noexcept {
+    const bool stp_active = (req.stp_mode != StpMode::None && req.trader_id != kNoTraderId);
     Qty avail = 0;
-    if (side == Side::Buy) {
+    auto check_level = [&](const PriceLevel& lvl) -> int {
+      // returns 1 if filled, -1 if STP halts, 0 to continue
+      if (!stp_active) {
+        avail += lvl.total_qty;
+        return avail >= req.qty ? 1 : 0;
+      }
+      for (std::uint32_t cur = lvl.head; cur != kNullIdx; cur = pool_[cur].next) {
+        const OrderNode& o = pool_[cur];
+        if (o.trader_id == req.trader_id) {
+          if (req.stp_mode == StpMode::CancelNewest || req.stp_mode == StpMode::CancelBoth) {
+            return -1;
+          }
+          continue;
+        }
+        avail += o.qty;
+        if (avail >= req.qty) return 1;
+      }
+      return 0;
+    };
+
+    if (req.side == Side::Buy) {
       for (std::size_t t = best_ask_tick_; t != kNoTick && t <= limit_tick;
            t = ask_bitmap_.find_next(t)) {
-        avail += ask_levels_[t].total_qty;
-        if (avail >= need) return true;
+        const int st = check_level(ask_levels_[t]);
+        if (st != 0) return st > 0;
       }
     } else {
       for (std::size_t t = best_bid_tick_; t != kNoTick && t >= limit_tick;
            t = bid_bitmap_.find_prev(t)) {
-        avail += bid_levels_[t].total_qty;
-        if (avail >= need) return true;
+        const int st = check_level(bid_levels_[t]);
+        if (st != 0) return st > 0;
       }
     }
     return false;
   }
 
+  void pop_head_node(PriceLevel& lvl, std::uint32_t maker_idx) noexcept {
+    const std::uint32_t next_idx = pool_[maker_idx].next;
+    lvl.head = next_idx;
+    if (next_idx != kNullIdx) {
+      pool_[next_idx].prev = kNullIdx;
+    } else {
+      lvl.tail = kNullIdx;
+    }
+    --lvl.order_count;
+    free_node(maker_idx);
+  }
+
   template <typename TradeSink>
   void match_buy(const OrderRequest& req, std::size_t limit_tick, Qty& remaining, OrderResult& res,
-                 TradeSink& sink) noexcept {
-    while (remaining > 0 && best_ask_tick_ != kNoTick) {
+                 bool& stp_halted, TradeSink& sink) noexcept {
+    const bool stp_active = (req.stp_mode != StpMode::None && req.trader_id != kNoTraderId);
+    while (remaining > 0 && !stp_halted && best_ask_tick_ != kNoTick) {
       if (req.type != OrderType::Market && best_ask_tick_ > limit_tick) {
         break;
       }
@@ -436,9 +537,35 @@ class PoolBook {
       const Price maker_px = cfg_.min_price + static_cast<Price>(tick);
       PriceLevel& lvl = ask_levels_[tick];
 
-      while (remaining > 0 && lvl.head != kNullIdx) {
+      while (remaining > 0 && !stp_halted && lvl.head != kNullIdx) {
         const std::uint32_t maker_idx = lvl.head;
         OrderNode& maker = pool_[maker_idx];
+
+        if (stp_active && maker.trader_id == req.trader_id) [[unlikely]] {
+          if (req.stp_mode == StpMode::CancelNewest) {
+            remaining = 0;
+            stp_halted = true;
+            ++res.stp_cancels;
+            res.reject = RejectReason::SelfTradePrevented;
+            break;
+          }
+          if (req.stp_mode == StpMode::CancelOldest) {
+            lvl.total_qty -= maker.qty;
+            (void)index_.erase(maker.id);
+            pop_head_node(lvl, maker_idx);
+            ++res.stp_cancels;
+            continue;
+          }
+          lvl.total_qty -= maker.qty;
+          (void)index_.erase(maker.id);
+          pop_head_node(lvl, maker_idx);
+          remaining = 0;
+          stp_halted = true;
+          res.stp_cancels += 2;
+          res.reject = RejectReason::SelfTradePrevented;
+          break;
+        }
+
         const Qty fill = std::min(remaining, maker.qty);
         remaining -= fill;
         maker.qty -= fill;
@@ -450,15 +577,7 @@ class PoolBook {
 
         if (maker.qty == 0) {
           (void)index_.erase(maker.id);
-          const std::uint32_t next_idx = maker.next;
-          lvl.head = next_idx;
-          if (next_idx != kNullIdx) {
-            pool_[next_idx].prev = kNullIdx;
-          } else {
-            lvl.tail = kNullIdx;
-          }
-          --lvl.order_count;
-          free_node(maker_idx);
+          pop_head_node(lvl, maker_idx);
         }
       }
 
@@ -472,8 +591,9 @@ class PoolBook {
 
   template <typename TradeSink>
   void match_sell(const OrderRequest& req, std::size_t limit_tick, Qty& remaining, OrderResult& res,
-                  TradeSink& sink) noexcept {
-    while (remaining > 0 && best_bid_tick_ != kNoTick) {
+                  bool& stp_halted, TradeSink& sink) noexcept {
+    const bool stp_active = (req.stp_mode != StpMode::None && req.trader_id != kNoTraderId);
+    while (remaining > 0 && !stp_halted && best_bid_tick_ != kNoTick) {
       if (req.type != OrderType::Market && best_bid_tick_ < limit_tick) {
         break;
       }
@@ -481,9 +601,35 @@ class PoolBook {
       const Price maker_px = cfg_.min_price + static_cast<Price>(tick);
       PriceLevel& lvl = bid_levels_[tick];
 
-      while (remaining > 0 && lvl.head != kNullIdx) {
+      while (remaining > 0 && !stp_halted && lvl.head != kNullIdx) {
         const std::uint32_t maker_idx = lvl.head;
         OrderNode& maker = pool_[maker_idx];
+
+        if (stp_active && maker.trader_id == req.trader_id) [[unlikely]] {
+          if (req.stp_mode == StpMode::CancelNewest) {
+            remaining = 0;
+            stp_halted = true;
+            ++res.stp_cancels;
+            res.reject = RejectReason::SelfTradePrevented;
+            break;
+          }
+          if (req.stp_mode == StpMode::CancelOldest) {
+            lvl.total_qty -= maker.qty;
+            (void)index_.erase(maker.id);
+            pop_head_node(lvl, maker_idx);
+            ++res.stp_cancels;
+            continue;
+          }
+          lvl.total_qty -= maker.qty;
+          (void)index_.erase(maker.id);
+          pop_head_node(lvl, maker_idx);
+          remaining = 0;
+          stp_halted = true;
+          res.stp_cancels += 2;
+          res.reject = RejectReason::SelfTradePrevented;
+          break;
+        }
+
         const Qty fill = std::min(remaining, maker.qty);
         remaining -= fill;
         maker.qty -= fill;
@@ -495,15 +641,7 @@ class PoolBook {
 
         if (maker.qty == 0) {
           (void)index_.erase(maker.id);
-          const std::uint32_t next_idx = maker.next;
-          lvl.head = next_idx;
-          if (next_idx != kNullIdx) {
-            pool_[next_idx].prev = kNullIdx;
-          } else {
-            lvl.tail = kNullIdx;
-          }
-          --lvl.order_count;
-          free_node(maker_idx);
+          pop_head_node(lvl, maker_idx);
         }
       }
 
@@ -516,7 +654,7 @@ class PoolBook {
   }
 
   OrderResult insert_resting_single_probe(OrderId id, Side side, std::size_t tick, Qty qty,
-                                          Timestamp ts) noexcept {
+                                          Timestamp ts, TraderId tid) noexcept {
     OrderResult res{};
     res.order_id = id;
     if (free_head_ == kNullIdx) [[unlikely]] {
@@ -530,27 +668,29 @@ class PoolBook {
       return res;
     }
     free_head_ = pool_[idx].next;
-    link_new_node(idx, id, side, tick, qty, ts);
+    link_new_node(idx, id, side, tick, qty, ts, tid);
     res.accepted = true;
     res.remaining_qty = qty;
     return res;
   }
 
-  void insert_resting(OrderId id, Side side, std::size_t tick, Qty qty, Timestamp ts) noexcept {
+  void insert_resting(OrderId id, Side side, std::size_t tick, Qty qty, Timestamp ts,
+                      TraderId tid) noexcept {
     const std::uint32_t idx = alloc_node();
-    link_new_node(idx, id, side, tick, qty, ts);
+    link_new_node(idx, id, side, tick, qty, ts, tid);
     const bool ok = index_.insert(id, idx);
     assert(ok);
     (void)ok;
   }
 
   void link_new_node(std::uint32_t idx, OrderId id, Side side, std::size_t tick, Qty qty,
-                     Timestamp ts) noexcept {
+                     Timestamp ts, TraderId tid) noexcept {
     OrderNode& node = pool_[idx];
     node.id = id;
     node.qty = qty;
     node.timestamp = ts;
     node.tick = static_cast<std::uint32_t>(tick);
+    node.trader_id = tid;
     node.side = side;
     node.next = kNullIdx;
 

@@ -82,7 +82,7 @@ struct WorkloadConfig {
     const int d_bid = 1 + (depth_dist(rng) % 150);
     const Price bpx = clamp_px(mid - d_bid);
     const Qty bq = qty_dist(rng);
-    events.push_back({ts, next_id, bpx, bq, ActionType::Add, Side::Buy, OrderType::Limit, 0});
+    events.push_back({ts, next_id, bpx, bq, ActionType::Add, Side::Buy, OrderType::Limit, StpMode::None, kNoTraderId});
     track_live(next_id, bpx, bq);
     ++next_id;
     ts += 100;
@@ -90,7 +90,7 @@ struct WorkloadConfig {
     const int d_ask = 1 + (depth_dist(rng) % 150);
     const Price apx = clamp_px(mid + d_ask);
     const Qty aq = qty_dist(rng);
-    events.push_back({ts, next_id, apx, aq, ActionType::Add, Side::Sell, OrderType::Limit, 0});
+    events.push_back({ts, next_id, apx, aq, ActionType::Add, Side::Sell, OrderType::Limit, StpMode::None, kNoTraderId});
     track_live(next_id, apx, aq);
     ++next_id;
     ts += 100;
@@ -116,7 +116,7 @@ struct WorkloadConfig {
       }
       const OrderId id = live_ids[idx];
       untrack_at(idx);
-      events.push_back({ts, id, 0, 0, ActionType::Cancel, Side::Buy, OrderType::Limit, 0});
+      events.push_back({ts, id, 0, 0, ActionType::Cancel, Side::Buy, OrderType::Limit, StpMode::None, kNoTraderId});
       continue;
     }
 
@@ -136,7 +136,7 @@ struct WorkloadConfig {
       }
       live_prices[idx] = px;
       live_qtys[idx] = qty;
-      events.push_back({ts, id, px, qty, ActionType::Modify, Side::Buy, OrderType::Limit, 0});
+      events.push_back({ts, id, px, qty, ActionType::Modify, Side::Buy, OrderType::Limit, StpMode::None, kNoTraderId});
       continue;
     }
 
@@ -175,7 +175,7 @@ struct WorkloadConfig {
     }
 
     const OrderId id = next_id++;
-    events.push_back({ts, id, px, qty, ActionType::Add, side, type, 0});
+    events.push_back({ts, id, px, qty, ActionType::Add, side, type, StpMode::None, kNoTraderId});
     if (type == OrderType::Limit || type == OrderType::PostOnly) {
       track_live(id, px, qty);
     }

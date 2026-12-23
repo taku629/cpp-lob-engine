@@ -48,9 +48,9 @@ class BaselineBook {
         return cancel_order(req.order_id);
       case ActionType::Modify:
         return modify_order(req.order_id, req.price, req.qty, req.timestamp,
-                            std::forward<TradeSink>(sink));
+                            std::forward<TradeSink>(sink), req.stp_mode);
     }
-    return OrderResult{req.order_id, 0, 0, RejectReason::InvalidPrice, false, 0};
+    return OrderResult{req.order_id, 0, 0, RejectReason::InvalidPrice, false, 0, 0};
   }
 
   template <typename TradeSink = NullTradeSink>
@@ -72,7 +72,6 @@ class BaselineBook {
       return res;
     }
 
-    // PostOnly check: reject immediately if order would cross spread.
     if (req.type == OrderType::PostOnly) {
       if (would_cross(req.side, req.price)) {
         res.reject = RejectReason::PostOnlyWouldCross;
@@ -82,38 +81,37 @@ class BaselineBook {
         res.reject = RejectReason::PoolExhausted;
         return res;
       }
-      insert_resting(req.order_id, req.side, req.price, req.qty, req.timestamp);
+      insert_resting(req.order_id, req.side, req.price, req.qty, req.timestamp, req.trader_id);
       res.accepted = true;
       res.remaining_qty = req.qty;
       return res;
     }
 
-    // FOK pre-check: ensure complete fill is possible before mutating book.
     if (req.type == OrderType::FOK) {
-      if (!can_fill_completely(req.side, req.price, req.qty)) {
+      if (!can_fill_completely(req)) {
         res.reject = RejectReason::FokInsufficientQty;
         return res;
       }
     }
 
     Qty remaining = req.qty;
+    bool stp_halted = false;
     if (req.side == Side::Buy) {
-      match_against(asks_, req, remaining, res, sink);
+      match_against(asks_, req, remaining, res, stp_halted, sink);
     } else {
-      match_against(bids_, req, remaining, res, sink);
+      match_against(bids_, req, remaining, res, stp_halted, sink);
     }
 
-    if (remaining > 0 && req.type == OrderType::Limit) {
+    if (!stp_halted && remaining > 0 && req.type == OrderType::Limit) {
       if (index_.size() >= cfg_.max_orders) {
         res.reject = RejectReason::PoolExhausted;
         res.remaining_qty = remaining;
         res.accepted = (res.filled_qty > 0);
         return res;
       }
-      insert_resting(req.order_id, req.side, req.price, remaining, req.timestamp);
+      insert_resting(req.order_id, req.side, req.price, remaining, req.timestamp, req.trader_id);
       res.remaining_qty = remaining;
     } else {
-      // IOC, FOK, Market, or fully filled Limit: nothing rests.
       res.remaining_qty = 0;
     }
 
@@ -141,9 +139,72 @@ class BaselineBook {
     return res;
   }
 
+  // Partial size reduction by delta (used by ITCH 5.0 Order Executed 'E' and Order Cancel 'X').
+  // Preserves FIFO priority; removes order if remaining qty reaches 0.
+  OrderResult reduce_order(OrderId order_id, Qty reduce_qty) {
+    OrderResult res{};
+    res.order_id = order_id;
+    auto it = index_.find(order_id);
+    if (it == index_.end()) {
+      res.reject = RejectReason::UnknownOrderId;
+      return res;
+    }
+    if (reduce_qty == 0) {
+      res.accepted = true;
+      res.remaining_qty = it->second.order_it->qty;
+      return res;
+    }
+    Locator& loc = it->second;
+    if (reduce_qty >= loc.order_it->qty) {
+      erase_resting(loc);
+      index_.erase(it);
+      res.accepted = true;
+      res.remaining_qty = 0;
+      return res;
+    }
+    loc.order_it->qty -= reduce_qty;
+    if (loc.side == Side::Buy) {
+      bids_.at(loc.price).total_qty -= reduce_qty;
+    } else {
+      asks_.at(loc.price).total_qty -= reduce_qty;
+    }
+    res.accepted = true;
+    res.remaining_qty = loc.order_it->qty;
+    return res;
+  }
+
+  // ITCH 5.0 Order Replace 'U': atomically replaces orig_id with new_id at (new_price, new_qty),
+  // preserving side and trader_id while losing queue priority.
+  template <typename TradeSink = NullTradeSink>
+  OrderResult replace_order_id(OrderId orig_id, OrderId new_id, Price new_price, Qty new_qty,
+                               Timestamp ts, TradeSink&& sink = {}) {
+    OrderResult res{};
+    res.order_id = new_id;
+    auto it = index_.find(orig_id);
+    if (it == index_.end()) {
+      res.reject = RejectReason::UnknownOrderId;
+      return res;
+    }
+    const Side side = it->second.side;
+    const TraderId tid = it->second.order_it->trader_id;
+    erase_resting(it->second);
+    index_.erase(it);
+
+    OrderRequest req{};
+    req.timestamp = ts;
+    req.order_id = new_id;
+    req.price = new_price;
+    req.qty = new_qty;
+    req.action = ActionType::Add;
+    req.side = side;
+    req.type = OrderType::Limit;
+    req.trader_id = tid;
+    return add_order(req, std::forward<TradeSink>(sink));
+  }
+
   template <typename TradeSink = NullTradeSink>
   OrderResult modify_order(OrderId order_id, Price new_price, Qty new_qty, Timestamp ts,
-                           TradeSink&& sink = {}) {
+                           TradeSink&& sink = {}, StpMode stp_mode = StpMode::None) {
     OrderResult res{};
     res.order_id = order_id;
 
@@ -169,7 +230,6 @@ class BaselineBook {
 
     Locator& loc = it->second;
     if (new_price == loc.price && new_qty <= loc.order_it->qty) {
-      // Size-down at same price preserves exact FIFO queue priority.
       const Qty delta = loc.order_it->qty - new_qty;
       loc.order_it->qty = new_qty;
       if (loc.side == Side::Buy) {
@@ -182,8 +242,8 @@ class BaselineBook {
       return res;
     }
 
-    // Price change or size increase: cancel-replace (loses FIFO priority, may cross).
     const Side side = loc.side;
+    const TraderId tid = loc.order_it->trader_id;
     erase_resting(loc);
     index_.erase(it);
 
@@ -195,6 +255,8 @@ class BaselineBook {
     repl.action = ActionType::Add;
     repl.side = side;
     repl.type = OrderType::Limit;
+    repl.stp_mode = stp_mode;
+    repl.trader_id = tid;
     return add_order(repl, std::forward<TradeSink>(sink));
   }
 
@@ -211,20 +273,27 @@ class BaselineBook {
     return tob;
   }
 
-  [[nodiscard]] std::vector<PriceLevelSnapshot> depth(Side side, std::size_t levels) const {
-    std::vector<PriceLevelSnapshot> out;
-    out.reserve(levels);
+  std::size_t top_levels_into(Side side, PriceLevelSnapshot* out,
+                              std::size_t max_levels) const noexcept {
+    std::size_t n = 0;
     if (side == Side::Buy) {
       for (const auto& [px, lvl] : bids_) {
-        if (out.size() >= levels) break;
-        out.push_back({px, lvl.total_qty, static_cast<std::uint32_t>(lvl.orders.size())});
+        if (n >= max_levels) break;
+        out[n++] = {px, lvl.total_qty, static_cast<std::uint32_t>(lvl.orders.size())};
       }
     } else {
       for (const auto& [px, lvl] : asks_) {
-        if (out.size() >= levels) break;
-        out.push_back({px, lvl.total_qty, static_cast<std::uint32_t>(lvl.orders.size())});
+        if (n >= max_levels) break;
+        out[n++] = {px, lvl.total_qty, static_cast<std::uint32_t>(lvl.orders.size())};
       }
     }
+    return n;
+  }
+
+  [[nodiscard]] std::vector<PriceLevelSnapshot> depth(Side side, std::size_t levels) const {
+    std::vector<PriceLevelSnapshot> out(levels);
+    const std::size_t n = top_levels_into(side, out.data(), levels);
+    out.resize(n);
     return out;
   }
 
@@ -232,7 +301,6 @@ class BaselineBook {
   [[nodiscard]] std::size_t bid_level_count() const noexcept { return bids_.size(); }
   [[nodiscard]] std::size_t ask_level_count() const noexcept { return asks_.size(); }
 
-  // Deterministic L3 state checksum (matches PoolBook::book_checksum bit-for-bit).
   [[nodiscard]] std::uint64_t book_checksum() const noexcept {
     std::uint64_t h = 14695981039346656037ULL;
     for (const auto& [px, lvl] : bids_) {
@@ -258,6 +326,7 @@ class BaselineBook {
     OrderId   id;
     Qty       qty;
     Timestamp timestamp;
+    TraderId  trader_id;
   };
 
   struct Level {
@@ -269,8 +338,8 @@ class BaselineBook {
   using AskMap = std::map<Price, Level, std::less<Price>>;
 
   struct Locator {
-    Side                     side;
-    Price                    price;
+    Side                       side;
+    Price                      price;
     std::list<Order>::iterator order_it;
   };
 
@@ -281,28 +350,39 @@ class BaselineBook {
     return !bids_.empty() && price <= bids_.begin()->first;
   }
 
-  [[nodiscard]] bool can_fill_completely(Side side, Price price, Qty need) const noexcept {
+  [[nodiscard]] bool can_fill_completely(const OrderRequest& req) const noexcept {
+    const bool stp_active = (req.stp_mode != StpMode::None && req.trader_id != kNoTraderId);
     Qty avail = 0;
-    if (side == Side::Buy) {
-      for (const auto& [px, lvl] : asks_) {
-        if (px > price) break;
-        avail += lvl.total_qty;
-        if (avail >= need) return true;
+    auto scan = [&](const auto& opp) -> bool {
+      for (const auto& [px, lvl] : opp) {
+        if (req.side == Side::Buy && px > req.price) break;
+        if (req.side == Side::Sell && px < req.price) break;
+        if (!stp_active) {
+          avail += lvl.total_qty;
+          if (avail >= req.qty) return true;
+        } else {
+          for (const auto& o : lvl.orders) {
+            if (o.trader_id == req.trader_id) {
+              if (req.stp_mode == StpMode::CancelNewest || req.stp_mode == StpMode::CancelBoth) {
+                return false;  // Would halt before filling
+              }
+              continue;  // CancelOldest skips self-orders
+            }
+            avail += o.qty;
+            if (avail >= req.qty) return true;
+          }
+        }
       }
-    } else {
-      for (const auto& [px, lvl] : bids_) {
-        if (px < price) break;
-        avail += lvl.total_qty;
-        if (avail >= need) return true;
-      }
-    }
-    return false;
+      return false;
+    };
+    return req.side == Side::Buy ? scan(asks_) : scan(bids_);
   }
 
   template <typename BookMap, typename TradeSink>
   void match_against(BookMap& opp, const OrderRequest& req, Qty& remaining, OrderResult& res,
-                     TradeSink& sink) {
-    while (remaining > 0 && !opp.empty()) {
+                     bool& stp_halted, TradeSink& sink) {
+    const bool stp_active = (req.stp_mode != StpMode::None && req.trader_id != kNoTraderId);
+    while (remaining > 0 && !stp_halted && !opp.empty()) {
       auto lvl_it = opp.begin();
       const Price maker_px = lvl_it->first;
       if (req.type != OrderType::Market) {
@@ -311,8 +391,34 @@ class BaselineBook {
       }
 
       Level& lvl = lvl_it->second;
-      while (remaining > 0 && !lvl.orders.empty()) {
+      while (remaining > 0 && !stp_halted && !lvl.orders.empty()) {
         Order& maker = lvl.orders.front();
+        if (stp_active && maker.trader_id == req.trader_id) {
+          if (req.stp_mode == StpMode::CancelNewest) {
+            remaining = 0;
+            stp_halted = true;
+            ++res.stp_cancels;
+            res.reject = RejectReason::SelfTradePrevented;
+            break;
+          }
+          if (req.stp_mode == StpMode::CancelOldest) {
+            lvl.total_qty -= maker.qty;
+            index_.erase(maker.id);
+            lvl.orders.pop_front();
+            ++res.stp_cancels;
+            continue;
+          }
+          // CancelBoth
+          lvl.total_qty -= maker.qty;
+          index_.erase(maker.id);
+          lvl.orders.pop_front();
+          remaining = 0;
+          stp_halted = true;
+          res.stp_cancels += 2;
+          res.reject = RejectReason::SelfTradePrevented;
+          break;
+        }
+
         const Qty fill = std::min(remaining, maker.qty);
         remaining -= fill;
         maker.qty -= fill;
@@ -334,15 +440,15 @@ class BaselineBook {
     }
   }
 
-  void insert_resting(OrderId id, Side side, Price price, Qty qty, Timestamp ts) {
+  void insert_resting(OrderId id, Side side, Price price, Qty qty, Timestamp ts, TraderId tid) {
     if (side == Side::Buy) {
       Level& lvl = bids_[price];
-      lvl.orders.push_back(Order{id, qty, ts});
+      lvl.orders.push_back(Order{id, qty, ts, tid});
       lvl.total_qty += qty;
       index_.emplace(id, Locator{side, price, std::prev(lvl.orders.end())});
     } else {
       Level& lvl = asks_[price];
-      lvl.orders.push_back(Order{id, qty, ts});
+      lvl.orders.push_back(Order{id, qty, ts, tid});
       lvl.total_qty += qty;
       index_.emplace(id, Locator{side, price, std::prev(lvl.orders.end())});
     }
@@ -366,9 +472,9 @@ class BaselineBook {
     }
   }
 
-  Config                             cfg_;
-  BidMap                             bids_;
-  AskMap                             asks_;
+  Config                               cfg_;
+  BidMap                               bids_;
+  AskMap                               asks_;
   std::unordered_map<OrderId, Locator> index_;
 };
 

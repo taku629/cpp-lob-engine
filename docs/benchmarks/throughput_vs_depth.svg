@@ -28,22 +28,22 @@
 <text x="70" y="78.0" text-anchor="end" class="axis">30</text>
 <line x1="78" y1="338" x2="790" y2="338" stroke="#6b7280" stroke-width="1.5"/>
 <text x="20" y="206.0" transform="rotate(-90 20 206.0)" text-anchor="middle" class="axis">Throughput (M ops / sec)</text>
-<rect x="148.7" y="270.7" width="44.0" height="67.3" fill="#94a3b8" rx="3"/>
-<text x="170.7" y="265.7" text-anchor="middle" class="val" fill="#475569">7.7</text>
-<rect x="200.7" y="160.8" width="44.0" height="177.2" fill="#2563eb" rx="3"/>
-<text x="222.7" y="155.8" text-anchor="middle" class="val" fill="#1d4ed8">20.1</text>
+<rect x="148.7" y="268.7" width="44.0" height="69.3" fill="#94a3b8" rx="3"/>
+<text x="170.7" y="263.7" text-anchor="middle" class="val" fill="#475569">7.9</text>
+<rect x="200.7" y="144.8" width="44.0" height="193.2" fill="#2563eb" rx="3"/>
+<text x="222.7" y="139.8" text-anchor="middle" class="val" fill="#1d4ed8">22.0</text>
 <text x="196.7" y="358" text-anchor="middle" class="cat">500 orders/side</text>
-<text x="196.7" y="376" text-anchor="middle" class="sub">(2.63x)</text>
-<rect x="386.0" y="273.8" width="44.0" height="64.2" fill="#94a3b8" rx="3"/>
-<text x="408.0" y="268.8" text-anchor="middle" class="val" fill="#475569">7.3</text>
-<rect x="438.0" y="149.3" width="44.0" height="188.7" fill="#2563eb" rx="3"/>
-<text x="460.0" y="144.3" text-anchor="middle" class="val" fill="#1d4ed8">21.4</text>
+<text x="196.7" y="376" text-anchor="middle" class="sub">(2.79x)</text>
+<rect x="386.0" y="266.6" width="44.0" height="71.4" fill="#94a3b8" rx="3"/>
+<text x="408.0" y="261.6" text-anchor="middle" class="val" fill="#475569">8.1</text>
+<rect x="438.0" y="161.1" width="44.0" height="176.9" fill="#2563eb" rx="3"/>
+<text x="460.0" y="156.1" text-anchor="middle" class="val" fill="#1d4ed8">20.1</text>
 <text x="434.0" y="358" text-anchor="middle" class="cat">5,000 orders/side</text>
-<text x="434.0" y="376" text-anchor="middle" class="sub">(2.94x)</text>
-<rect x="623.3" y="291.4" width="44.0" height="46.6" fill="#94a3b8" rx="3"/>
-<text x="645.3" y="286.4" text-anchor="middle" class="val" fill="#475569">5.3</text>
-<rect x="675.3" y="248.7" width="44.0" height="89.3" fill="#2563eb" rx="3"/>
-<text x="697.3" y="243.7" text-anchor="middle" class="val" fill="#1d4ed8">10.2</text>
+<text x="434.0" y="376" text-anchor="middle" class="sub">(2.48x)</text>
+<rect x="623.3" y="277.0" width="44.0" height="61.0" fill="#94a3b8" rx="3"/>
+<text x="645.3" y="272.0" text-anchor="middle" class="val" fill="#475569">6.9</text>
+<rect x="675.3" y="234.1" width="44.0" height="103.9" fill="#2563eb" rx="3"/>
+<text x="697.3" y="229.1" text-anchor="middle" class="val" fill="#1d4ed8">11.8</text>
 <text x="671.3" y="358" text-anchor="middle" class="cat">25,000 orders/side</text>
-<text x="671.3" y="376" text-anchor="middle" class="sub">(1.92x)</text>
+<text x="671.3" y="376" text-anchor="middle" class="sub">(1.70x)</text>
 </svg>

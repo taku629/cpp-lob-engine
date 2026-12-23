@@ -4,7 +4,9 @@
 #include <new>
 
 #include "lob/baseline_book.hpp"
+#include "lob/itch50.hpp"
 #include "lob/pool_book.hpp"
+#include "lob/signals.hpp"
 #include "lob/workload.hpp"
 
 namespace {
@@ -75,6 +77,24 @@ int main() {
   }
   if (pool.book_checksum() != baseline.book_checksum()) {
     std::cerr << "ERROR: Checksum mismatch!\n";
+    return 1;
+  }
+
+  // 3. Also prove 0 heap allocations during NASDAQ ITCH 5.0 binary decode + replay + signals.
+  const auto itch_stream = lob::itch50::generate_sample_itch_stream(100'000, 1, 5050);
+  lob::PoolBook itch_book({10'000, 30'000, 65'536});
+  lob::RollingTfiSink<64> tfi_sink{};
+  g_alloc_count.store(0);
+  g_alloc_bytes.store(0);
+  g_counting.store(true);
+  const auto st = lob::itch50::replay_stream(itch_stream, itch_book, 1, 100, tfi_sink);
+  const auto sig = lob::compute_microstructure(itch_book);
+  g_counting.store(false);
+  const auto itch_allocs = g_alloc_count.load();
+  std::cout << "  ITCH 5.0 (" << st.total_msgs << " msgs) + signals allocs: " << itch_allocs
+            << " (valid=" << sig.valid << ", micro_px=" << sig.micro_price << ")\n";
+  if (itch_allocs != 0 || !sig.valid) {
+    std::cerr << "ERROR: ITCH 5.0 + signals performed " << itch_allocs << " allocations!\n";
     return 1;
   }
 

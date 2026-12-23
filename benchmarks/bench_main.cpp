@@ -15,7 +15,9 @@
 #endif
 
 #include "lob/baseline_book.hpp"
+#include "lob/itch50.hpp"
 #include "lob/pool_book.hpp"
+#include "lob/signals.hpp"
 #include "lob/spsc_queue.hpp"
 #include "lob/wire_protocol.hpp"
 #include "lob/workload.hpp"
@@ -463,6 +465,64 @@ int main(int argc, char** argv) {
     }
     rows.push_back(r_base);
     rows.push_back(r_pool);
+  }
+
+  // 3. NASDAQ ITCH 5.0 binary big-endian decode + book update (500,000 messages).
+  {
+    const auto stream = lob::itch50::generate_sample_itch_stream(500'000, 1, 5050);
+
+    auto run_itch = [&]<typename Book>(const std::string& eng) {
+      Book book({10'000, 30'000, 65'536});
+      const auto t0 = Clock::now();
+      const auto st = lob::itch50::replay_stream(stream, book, 1, 100);
+      const auto t1 = Clock::now();
+      const double sec = std::chrono::duration<double>(t1 - t0).count();
+      BenchRow r{};
+      r.name = "itch50_500k_decode_replay";
+      r.engine = eng;
+      r.events = st.total_msgs;
+      r.throughput_mops = static_cast<double>(st.total_msgs) / sec / 1e6;
+      r.avg_ns_uninstrumented = (sec * 1e9) / static_cast<double>(st.total_msgs);
+      r.checksum = book.book_checksum();
+      return r;
+    };
+
+    auto r_ib = run_itch.template operator()<lob::BaselineBook>("BaselineBook");
+    auto r_ip = run_itch.template operator()<lob::PoolBook>("PoolBook");
+    if (r_ib.checksum != r_ip.checksum) {
+      std::cerr << "ERROR: ITCH 5.0 checksum mismatch!\n";
+      return 1;
+    }
+    rows.push_back(r_ib);
+    rows.push_back(r_ip);
+  }
+
+  // 4. Inline L1/L5 microstructure signal evaluation cost (OBI + Stoikov micro-price).
+  {
+    lob::WorkloadConfig cfg{};
+    cfg.num_events = 200'000;
+    cfg.seed_orders = 2'000;
+    cfg.seed = 77;
+    const auto events = lob::generate_realistic_workload(cfg);
+    lob::PoolBook book({cfg.min_price, cfg.max_price, 32'768});
+    lob::RollingTfiSink<64> tfi{};
+    double accum = 0.0;
+    const auto t0 = Clock::now();
+    for (const auto& ev : events) {
+      (void)book.process(ev, tfi);
+      const auto sig = lob::compute_microstructure(book);
+      accum += sig.micro_price + sig.l5_obi + tfi.tfi();
+    }
+    const auto t1 = Clock::now();
+    if (accum == -1e300) std::cerr << "";
+    const double sec = std::chrono::duration<double>(t1 - t0).count();
+    BenchRow r{};
+    r.name = "pool_plus_l5_signals_tfi";
+    r.engine = "PoolBook+Signals";
+    r.events = events.size();
+    r.throughput_mops = static_cast<double>(events.size()) / sec / 1e6;
+    r.avg_ns_uninstrumented = (sec * 1e9) / static_cast<double>(events.size());
+    rows.push_back(r);
   }
 
   print_table(rows);

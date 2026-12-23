@@ -28,16 +28,16 @@ void run_book_suite(const char* name) {
     Book book({100, 200, 1000});
     lob::VectorTradeSink sink;
 
-    auto r1 = book.add_order({1, 10, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, 0}, sink);
-    auto r2 = book.add_order({2, 11, 150, 20, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, 0}, sink);
-    auto r3 = book.add_order({3, 12, 151, 15, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, 0}, sink);
+    auto r1 = book.add_order({1, 10, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink);
+    auto r2 = book.add_order({2, 11, 150, 20, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink);
+    auto r3 = book.add_order({3, 12, 151, 15, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(r1.accepted && r2.accepted && r3.accepted);
     CHECK(sink.trades.empty());
     CHECK(book.top_of_book().best_ask == 150);
     CHECK(book.top_of_book().best_ask_qty == 30);
 
     // Sweep across 150 (all 30) and 5 from 151
-    auto r4 = book.add_order({4, 20, 152, 35, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink);
+    auto r4 = book.add_order({4, 20, 152, 35, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(r4.accepted && r4.filled_qty == 35 && r4.remaining_qty == 0 && r4.trade_count == 3);
     CHECK(sink.trades.size() == 3);
     CHECK(sink.trades[0].maker_order_id == 10 && sink.trades[0].price == 150 && sink.trades[0].qty == 10);
@@ -51,15 +51,15 @@ void run_book_suite(const char* name) {
   {
     Book book({100, 200, 1000});
     lob::VectorTradeSink sink;
-    CHECK(book.add_order({1, 1, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, 0}, sink).accepted);
+    CHECK(book.add_order({1, 1, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
 
     // Buy PostOnly at 150 would cross -> reject
-    auto r_bad = book.add_order({2, 2, 150, 5, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::PostOnly, 0}, sink);
+    auto r_bad = book.add_order({2, 2, 150, 5, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::PostOnly, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(!r_bad.accepted && r_bad.reject == lob::RejectReason::PostOnlyWouldCross);
     CHECK(sink.trades.empty());
 
     // Buy PostOnly at 149 rests cleanly
-    auto r_ok = book.add_order({3, 3, 149, 5, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::PostOnly, 0}, sink);
+    auto r_ok = book.add_order({3, 3, 149, 5, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::PostOnly, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(r_ok.accepted && r_ok.remaining_qty == 5);
     CHECK(book.top_of_book().best_bid == 149);
   }
@@ -68,18 +68,18 @@ void run_book_suite(const char* name) {
   {
     Book book({100, 200, 1000});
     lob::VectorTradeSink sink;
-    CHECK(book.add_order({1, 1, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, 0}, sink).accepted);
-    CHECK(book.add_order({2, 2, 151, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, 0}, sink).accepted);
+    CHECK(book.add_order({1, 1, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
+    CHECK(book.add_order({2, 2, 151, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
     const auto before_hash = book.book_checksum();
 
     // Needs 25 at <=151, only 20 available -> MUST NOT mutate book
-    auto r_fail = book.add_order({3, 3, 151, 25, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::FOK, 0}, sink);
+    auto r_fail = book.add_order({3, 3, 151, 25, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::FOK, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(!r_fail.accepted && r_fail.reject == lob::RejectReason::FokInsufficientQty);
     CHECK(sink.trades.empty());
     CHECK(book.book_checksum() == before_hash);
 
     // Needs 20 at <=151 -> succeeds completely
-    auto r_ok = book.add_order({4, 4, 151, 20, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::FOK, 0}, sink);
+    auto r_ok = book.add_order({4, 4, 151, 20, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::FOK, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(r_ok.accepted && r_ok.filled_qty == 20 && r_ok.remaining_qty == 0);
     CHECK(book.active_order_count() == 0);
   }
@@ -88,13 +88,13 @@ void run_book_suite(const char* name) {
   {
     Book book({100, 200, 1000});
     lob::VectorTradeSink sink;
-    CHECK(book.add_order({1, 1, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, 0}, sink).accepted);
-    auto r_ioc = book.add_order({2, 2, 150, 25, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::IOC, 0}, sink);
+    CHECK(book.add_order({1, 1, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
+    auto r_ioc = book.add_order({2, 2, 150, 25, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::IOC, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(r_ioc.accepted && r_ioc.filled_qty == 10 && r_ioc.remaining_qty == 0);
     CHECK(book.active_order_count() == 0);
 
-    CHECK(book.add_order({3, 3, 140, 8, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).accepted);
-    auto r_mkt = book.add_order({4, 4, 0, 20, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Market, 0}, sink);
+    CHECK(book.add_order({3, 3, 140, 8, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
+    auto r_mkt = book.add_order({4, 4, 0, 20, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::Market, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(r_mkt.accepted && r_mkt.filled_qty == 8 && r_mkt.remaining_qty == 0);
     CHECK(book.active_order_count() == 0);
   }
@@ -103,8 +103,8 @@ void run_book_suite(const char* name) {
   {
     Book book({100, 200, 1000});
     lob::VectorTradeSink sink;
-    CHECK(book.add_order({1, 100, 150, 20, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).accepted);
-    CHECK(book.add_order({2, 101, 150, 20, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).accepted);
+    CHECK(book.add_order({1, 100, 150, 20, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
+    CHECK(book.add_order({2, 101, 150, 20, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
 
     // Reduce order 100 from 20 -> 12: MUST keep queue priority ahead of 101
     auto m1 = book.modify_order(100, 150, 12, 3, sink);
@@ -112,13 +112,13 @@ void run_book_suite(const char* name) {
     CHECK(book.top_of_book().best_bid_qty == 32);
 
     // Aggressive sell of 10 must fill order 100, NOT 101
-    auto s1 = book.add_order({4, 200, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::IOC, 0}, sink);
+    auto s1 = book.add_order({4, 200, 150, 10, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::IOC, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(s1.filled_qty == 10 && sink.trades.back().maker_order_id == 100);
 
     // Now size-up order 100 from 2 -> 15: MUST lose priority behind 101
     auto m2 = book.modify_order(100, 150, 15, 5, sink);
     CHECK(m2.accepted && m2.remaining_qty == 15);
-    auto s2 = book.add_order({6, 201, 150, 5, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::IOC, 0}, sink);
+    auto s2 = book.add_order({6, 201, 150, 5, lob::ActionType::Add, lob::Side::Sell, lob::OrderType::IOC, lob::StpMode::None, lob::kNoTraderId}, sink);
     CHECK(s2.filled_qty == 5 && sink.trades.back().maker_order_id == 101);
   }
 
@@ -126,18 +126,18 @@ void run_book_suite(const char* name) {
   {
     Book book({100, 200, 1000});
     lob::VectorTradeSink sink;
-    CHECK(book.add_order({1, 1, 150, 10, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).accepted);
-    CHECK(book.add_order({2, 2, 150, 20, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).accepted);
-    CHECK(book.add_order({3, 3, 150, 30, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).accepted);
+    CHECK(book.add_order({1, 1, 150, 10, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
+    CHECK(book.add_order({2, 2, 150, 20, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
+    CHECK(book.add_order({3, 3, 150, 30, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).accepted);
 
     // Duplicate ID rejected
-    CHECK(book.add_order({4, 2, 150, 5, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).reject ==
+    CHECK(book.add_order({4, 2, 150, 5, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).reject ==
           lob::RejectReason::DuplicateOrderId);
     // Out of range price rejected
-    CHECK(book.add_order({5, 9, 250, 5, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).reject ==
+    CHECK(book.add_order({5, 9, 250, 5, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).reject ==
           lob::RejectReason::PriceOutOfRange);
     // Zero qty rejected
-    CHECK(book.add_order({6, 9, 150, 0, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, 0}, sink).reject ==
+    CHECK(book.add_order({6, 9, 150, 0, lob::ActionType::Add, lob::Side::Buy, lob::OrderType::Limit, lob::StpMode::None, lob::kNoTraderId}, sink).reject ==
           lob::RejectReason::InvalidQuantity);
 
     CHECK(book.cancel_order(2).accepted);  // middle

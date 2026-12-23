@@ -67,3 +67,8 @@ add_executable(test_zero_alloc tests/test_zero_alloc.cpp)
 target_link_libraries(test_zero_alloc PRIVATE lob_engine Threads::Threads)
 lob_apply_warnings(test_zero_alloc)
 add_test(NAME test_zero_alloc COMMAND test_zero_alloc)
+
+add_executable(test_itch_stp_signals tests/test_itch_stp_signals.cpp)
+target_link_libraries(test_itch_stp_signals PRIVATE lob_engine Threads::Threads)
+lob_apply_warnings(test_itch_stp_signals)
+add_test(NAME test_itch_stp_signals COMMAND test_itch_stp_signals)

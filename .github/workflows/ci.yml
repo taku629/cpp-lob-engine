@@ -23,8 +23,8 @@ jobs:
       - name: ASan + UBSan test
         run: |
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLOB_ENABLE_SANITIZERS=ON -DLOB_MARCH_NATIVE=OFF
-          cmake --build build-asan --target test_orderbook test_diff_fuzz test_spsc
-          ctest --test-dir build-asan -R "test_orderbook|test_diff_fuzz|test_spsc" --output-on-failure
+          cmake --build build-asan --target test_orderbook test_diff_fuzz test_spsc test_itch_stp_signals
+          ctest --test-dir build-asan -R "test_orderbook|test_diff_fuzz|test_spsc|test_itch_stp_signals" --output-on-failure
 
       - name: ThreadSanitizer SPSC test
         run: |

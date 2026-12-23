@@ -11,9 +11,11 @@ using Price     = std::int64_t;   // Integer ticks (never floating point)
 using Qty       = std::uint64_t;
 using Timestamp = std::uint64_t;  // Nanoseconds since epoch / synthetic clock
 using SeqNum    = std::uint64_t;
+using TraderId  = std::uint32_t;
 
-inline constexpr Price kInvalidPrice = std::numeric_limits<Price>::min();
-inline constexpr OrderId kInvalidOrderId = 0;
+inline constexpr Price    kInvalidPrice   = std::numeric_limits<Price>::min();
+inline constexpr OrderId  kInvalidOrderId = 0;
+inline constexpr TraderId kNoTraderId     = 0;
 
 enum class Side : std::uint8_t {
   Buy  = 0,
@@ -32,6 +34,13 @@ enum class OrderType : std::uint8_t {
   Market   = 4,  // Sweeps resting liquidity immediately, remainder canceled
 };
 
+enum class StpMode : std::uint8_t {
+  None         = 0,  // Self-trade allowed (default for anonymous feed replay)
+  CancelNewest = 1,  // Cancel incoming aggressor remainder on self-trade
+  CancelOldest = 2,  // Cancel resting maker order and continue matching
+  CancelBoth   = 3,  // Cancel both resting maker and incoming aggressor remainder
+};
+
 enum class RejectReason : std::uint8_t {
   None               = 0,
   InvalidQuantity    = 1,
@@ -42,6 +51,7 @@ enum class RejectReason : std::uint8_t {
   PoolExhausted      = 6,
   PostOnlyWouldCross = 7,
   FokInsufficientQty = 8,
+  SelfTradePrevented = 9,
 };
 
 enum class ActionType : std::uint8_t {
@@ -58,25 +68,27 @@ struct OrderRequest {
   ActionType action    = ActionType::Add;
   Side       side      = Side::Buy;
   OrderType  type      = OrderType::Limit;
-  std::uint8_t reserved = 0;
+  StpMode    stp_mode  = StpMode::None;
+  TraderId   trader_id = kNoTraderId;
 };
 
 struct Trade {
-  Timestamp timestamp        = 0;
-  OrderId   maker_order_id   = kInvalidOrderId;
-  OrderId   taker_order_id   = kInvalidOrderId;
-  Price     price            = 0;
-  Qty       qty              = 0;
-  Side      aggressor_side   = Side::Buy;
+  Timestamp timestamp      = 0;
+  OrderId   maker_order_id = kInvalidOrderId;
+  OrderId   taker_order_id = kInvalidOrderId;
+  Price     price          = 0;
+  Qty       qty            = 0;
+  Side      aggressor_side = Side::Buy;
 };
 
 struct OrderResult {
-  OrderId      order_id      = kInvalidOrderId;
-  Qty          filled_qty    = 0;
-  Qty          remaining_qty = 0;
-  RejectReason reject        = RejectReason::None;
-  bool         accepted      = false;
-  std::uint32_t trade_count  = 0;
+  OrderId       order_id      = kInvalidOrderId;
+  Qty           filled_qty    = 0;
+  Qty           remaining_qty = 0;
+  RejectReason  reject        = RejectReason::None;
+  bool          accepted      = false;
+  std::uint32_t trade_count   = 0;
+  std::uint32_t stp_cancels   = 0;
 };
 
 struct PriceLevelSnapshot {
