@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="420" viewBox="0 0 820 420">
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #1f2937; }
+  .title { font-size: 16px; font-weight: 700; }
+  .sub { font-size: 12px; fill: #4b5563; }
+  .axis { font-size: 11px; fill: #4b5563; }
+  .val { font-size: 11px; font-weight: 600; }
+  .cat { font-size: 12px; font-weight: 600; }
+</style>
+<rect width="820" height="420" fill="#ffffff" rx="8"/>
+<text x="78" y="28" class="title">Uninstrumented Throughput vs Book Depth (Higher is Better)</text>
+<text x="78" y="47" class="sub">400,000 realistic mixed L3 events (Add/Cancel/Modify/Match), -O3 -march=native</text>
+<rect x="535" y="18" width="12" height="12" fill="#94a3b8" rx="2"/>
+<text x="552" y="28" class="axis">BaselineBook (STL)</text>
+<rect x="675" y="18" width="12" height="12" fill="#2563eb" rx="2"/>
+<text x="692" y="28" class="axis">PoolBook (Zero-Alloc)</text>
+<line x1="78" y1="338.0" x2="790" y2="338.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="70" y="342.0" text-anchor="end" class="axis">0</text>
+<line x1="78" y1="285.2" x2="790" y2="285.2" stroke="#e5e7eb" stroke-width="1"/>
+<text x="70" y="289.2" text-anchor="end" class="axis">6</text>
+<line x1="78" y1="232.4" x2="790" y2="232.4" stroke="#e5e7eb" stroke-width="1"/>
+<text x="70" y="236.4" text-anchor="end" class="axis">12</text>
+<line x1="78" y1="179.6" x2="790" y2="179.6" stroke="#e5e7eb" stroke-width="1"/>
+<text x="70" y="183.6" text-anchor="end" class="axis">18</text>
+<line x1="78" y1="126.8" x2="790" y2="126.8" stroke="#e5e7eb" stroke-width="1"/>
+<text x="70" y="130.8" text-anchor="end" class="axis">24</text>
+<line x1="78" y1="74.0" x2="790" y2="74.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="70" y="78.0" text-anchor="end" class="axis">30</text>
+<line x1="78" y1="338" x2="790" y2="338" stroke="#6b7280" stroke-width="1.5"/>
+<text x="20" y="206.0" transform="rotate(-90 20 206.0)" text-anchor="middle" class="axis">Throughput (M ops / sec)</text>
+<rect x="148.7" y="270.7" width="44.0" height="67.3" fill="#94a3b8" rx="3"/>
+<text x="170.7" y="265.7" text-anchor="middle" class="val" fill="#475569">7.7</text>
+<rect x="200.7" y="160.8" width="44.0" height="177.2" fill="#2563eb" rx="3"/>
+<text x="222.7" y="155.8" text-anchor="middle" class="val" fill="#1d4ed8">20.1</text>
+<text x="196.7" y="358" text-anchor="middle" class="cat">500 orders/side</text>
+<text x="196.7" y="376" text-anchor="middle" class="sub">(2.63x)</text>
+<rect x="386.0" y="273.8" width="44.0" height="64.2" fill="#94a3b8" rx="3"/>
+<text x="408.0" y="268.8" text-anchor="middle" class="val" fill="#475569">7.3</text>
+<rect x="438.0" y="149.3" width="44.0" height="188.7" fill="#2563eb" rx="3"/>
+<text x="460.0" y="144.3" text-anchor="middle" class="val" fill="#1d4ed8">21.4</text>
+<text x="434.0" y="358" text-anchor="middle" class="cat">5,000 orders/side</text>
+<text x="434.0" y="376" text-anchor="middle" class="sub">(2.94x)</text>
+<rect x="623.3" y="291.4" width="44.0" height="46.6" fill="#94a3b8" rx="3"/>
+<text x="645.3" y="286.4" text-anchor="middle" class="val" fill="#475569">5.3</text>
+<rect x="675.3" y="248.7" width="44.0" height="89.3" fill="#2563eb" rx="3"/>
+<text x="697.3" y="243.7" text-anchor="middle" class="val" fill="#1d4ed8">10.2</text>
+<text x="671.3" y="358" text-anchor="middle" class="cat">25,000 orders/side</text>
+<text x="671.3" y="376" text-anchor="middle" class="sub">(1.92x)</text>
+</svg>
