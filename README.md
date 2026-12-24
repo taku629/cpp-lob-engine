@@ -4,11 +4,12 @@ A deterministic, zero-allocation **C++20 Level-3 Limit Order Book, Matching Engi
 
 ## Highlights
 
-- **Exchange-grade matching semantics**: strict integer fixed-point ticks (`int64_t`), **GTC Limit**, **IOC**, **FOK** (atomic all-or-nothing pre-check), **PostOnly**, **Market**, **Cancel**, **Modify** (size-down preserves FIFO queue priority; size-up/reprice loses priority), and **Self-Trade Prevention (`CancelNewest`, `CancelOldest`, `CancelBoth`)** including FOK+STP interaction.
+- **Exchange-grade matching semantics**: strict integer fixed-point ticks (`int64_t`), **GTC Limit**, **IOC**, **FOK** (atomic all-or-nothing pre-check), **PostOnly**, **Market**, **Cancel**, **Modify** (size-down preserves FIFO queue priority; size-up/reprice loses priority), **Self-Trade Prevention (`CancelNewest`, `CancelOldest`, `CancelBoth`)**, and **Iceberg (hidden reserve) orders** with O(1) tail replenishment on visible clip exhaustion.
 - **NASDAQ TotalView-ITCH 5.0 binary protocol (`itch50.hpp`)**: big-endian zero-copy decoder & encoder for official wire frames (`A`, `F`, `E`, `C`, `X`, `D`, `U`) achieving **14.21 M msgs/sec (70.4 ns/msg)** end-to-end decode + L3 book update with **0 heap allocations**.
-- **Zero-allocation inline microstructure signals (`signals.hpp`)**: computes Level-1 OBI, Stoikov volume-weighted micro-price, inverse-rank weighted L5 OBI, and fixed-window rolling Trade Flow Imbalance (TFI) inline at **8.14 M events/sec (122.9 ns/event total)**.
+- **Zero-allocation L2 incremental feed & inline microstructure signals (`md_feed.hpp`, `signals.hpp`)**: emits minimal 32-byte `L2Delta` incremental updates (verified 100% top-32 parity via `ShadowL2Book` across 42,489 deltas) and computes Level-1 OBI, Stoikov micro-price, inverse-rank L5 OBI, and rolling TFI inline at **8.14 M events/sec (122.9 ns/event total)**.
 - **Zero heap allocations on the hot path**: verified with a global `operator new` hook (`222,091` allocations in `BaselineBook` vs **`0` allocations** in `PoolBook`, ITCH 5.0 replay, and microstructure signal extraction).
-- **Bit-identical verification**: 650,000+ randomized differential fuzzing events (including 100k STP collision fuzzing + 102k ITCH 5.0 replay) prove `PoolBook` matches the STL `BaselineBook` oracle bit-for-bit on every `OrderResult`, `Trade`, `TopOfBook`, and 64-bit FNV-1a L3 `book_checksum()`, verified under **ASan + UBSan** and **ThreadSanitizer**.
+- **Bit-identical verification**: 750,000+ randomized differential fuzzing events (standard + 100k STP + 100k Iceberg + 102k ITCH 5.0 replay) prove `PoolBook` matches the STL `BaselineBook` oracle bit-for-bit on every `OrderResult`, `Trade`, `TopOfBook`, and 64-bit FNV-1a L3 `book_checksum()`, verified under **ASan + UBSan** and **ThreadSanitizer**.
+- **Design write-up**: see [docs/TECHNICAL_NOTE.md](docs/TECHNICAL_NOTE.md) for a 2-page architecture & cache-hierarchy note.
 
 ---
 

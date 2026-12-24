@@ -70,6 +70,7 @@ struct OrderRequest {
   OrderType  type      = OrderType::Limit;
   StpMode    stp_mode  = StpMode::None;
   TraderId   trader_id = kNoTraderId;
+  Qty        peak_qty  = 0;  // 0 = fully visible; >0 = Iceberg max displayed tip size
 };
 
 struct Trade {

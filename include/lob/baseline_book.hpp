@@ -16,7 +16,7 @@ namespace lob {
 
 // V0 Reference Engine: Idiomatic STL implementation using
 // std::map<Price, Level> + std::list<Order> + std::unordered_map<OrderId, Locator>.
-// Serves as both the correctness oracle for differential fuzzing and the latency baseline.
+// Supports GTC/IOC/FOK/PostOnly/Market, STP, and Iceberg (hidden reserve with tail replenishment).
 class BaselineBook {
  public:
   struct Config {
@@ -81,7 +81,8 @@ class BaselineBook {
         res.reject = RejectReason::PoolExhausted;
         return res;
       }
-      insert_resting(req.order_id, req.side, req.price, req.qty, req.timestamp, req.trader_id);
+      insert_resting(req.order_id, req.side, req.price, req.qty, req.timestamp, req.trader_id,
+                     req.peak_qty);
       res.accepted = true;
       res.remaining_qty = req.qty;
       return res;
@@ -109,7 +110,8 @@ class BaselineBook {
         res.accepted = (res.filled_qty > 0);
         return res;
       }
-      insert_resting(req.order_id, req.side, req.price, remaining, req.timestamp, req.trader_id);
+      insert_resting(req.order_id, req.side, req.price, remaining, req.timestamp, req.trader_id,
+                     req.peak_qty);
       res.remaining_qty = remaining;
     } else {
       res.remaining_qty = 0;
@@ -130,7 +132,7 @@ class BaselineBook {
     }
 
     const Locator loc = it->second;
-    const Qty canceled_qty = loc.order_it->qty;
+    const Qty canceled_qty = loc.order_it->qty + loc.order_it->hidden_qty;
     erase_resting(loc);
     index_.erase(it);
 
@@ -140,7 +142,6 @@ class BaselineBook {
   }
 
   // Partial size reduction by delta (used by ITCH 5.0 Order Executed 'E' and Order Cancel 'X').
-  // Preserves FIFO priority; removes order if remaining qty reaches 0.
   OrderResult reduce_order(OrderId order_id, Qty reduce_qty) {
     OrderResult res{};
     res.order_id = order_id;
@@ -173,8 +174,6 @@ class BaselineBook {
     return res;
   }
 
-  // ITCH 5.0 Order Replace 'U': atomically replaces orig_id with new_id at (new_price, new_qty),
-  // preserving side and trader_id while losing queue priority.
   template <typename TradeSink = NullTradeSink>
   OrderResult replace_order_id(OrderId orig_id, OrderId new_id, Price new_price, Qty new_qty,
                                Timestamp ts, TradeSink&& sink = {}) {
@@ -229,7 +228,7 @@ class BaselineBook {
     }
 
     Locator& loc = it->second;
-    if (new_price == loc.price && new_qty <= loc.order_it->qty) {
+    if (new_price == loc.price && loc.order_it->hidden_qty == 0 && new_qty <= loc.order_it->qty) {
       const Qty delta = loc.order_it->qty - new_qty;
       loc.order_it->qty = new_qty;
       if (loc.side == Side::Buy) {
@@ -244,6 +243,7 @@ class BaselineBook {
 
     const Side side = loc.side;
     const TraderId tid = loc.order_it->trader_id;
+    const Qty peak = loc.order_it->peak_qty;
     erase_resting(loc);
     index_.erase(it);
 
@@ -257,6 +257,7 @@ class BaselineBook {
     repl.type = OrderType::Limit;
     repl.stp_mode = stp_mode;
     repl.trader_id = tid;
+    repl.peak_qty = peak;
     return add_order(repl, std::forward<TradeSink>(sink));
   }
 
@@ -308,6 +309,7 @@ class BaselineBook {
         h = fnv1a_mix(h, static_cast<std::uint64_t>(px));
         h = fnv1a_mix(h, o.id);
         h = fnv1a_mix(h, o.qty);
+        if (o.hidden_qty > 0) h = fnv1a_mix(h, o.hidden_qty);
       }
     }
     h = fnv1a_mix(h, 0xFFFFFFFFFFFFFFFFULL);
@@ -316,6 +318,7 @@ class BaselineBook {
         h = fnv1a_mix(h, static_cast<std::uint64_t>(px));
         h = fnv1a_mix(h, o.id);
         h = fnv1a_mix(h, o.qty);
+        if (o.hidden_qty > 0) h = fnv1a_mix(h, o.hidden_qty);
       }
     }
     return h;
@@ -324,13 +327,16 @@ class BaselineBook {
  private:
   struct Order {
     OrderId   id;
-    Qty       qty;
+    Qty       qty;         // Displayed visible quantity
+    Qty       hidden_qty;  // Iceberg reserve quantity
+    Qty       peak_qty;    // Iceberg clip size (0 = non-iceberg)
     Timestamp timestamp;
     TraderId  trader_id;
   };
 
   struct Level {
-    Qty              total_qty = 0;
+    Qty              total_qty = 0;  // Displayed visible total quantity
+    Qty              hidden_qty = 0; // Total hidden reserve at this level (for fast FOK check)
     std::list<Order> orders;
   };
 
@@ -358,17 +364,17 @@ class BaselineBook {
         if (req.side == Side::Buy && px > req.price) break;
         if (req.side == Side::Sell && px < req.price) break;
         if (!stp_active) {
-          avail += lvl.total_qty;
+          avail += lvl.total_qty + lvl.hidden_qty;
           if (avail >= req.qty) return true;
         } else {
           for (const auto& o : lvl.orders) {
             if (o.trader_id == req.trader_id) {
               if (req.stp_mode == StpMode::CancelNewest || req.stp_mode == StpMode::CancelBoth) {
-                return false;  // Would halt before filling
+                return false;
               }
-              continue;  // CancelOldest skips self-orders
+              continue;
             }
-            avail += o.qty;
+            avail += o.qty + o.hidden_qty;
             if (avail >= req.qty) return true;
           }
         }
@@ -403,13 +409,14 @@ class BaselineBook {
           }
           if (req.stp_mode == StpMode::CancelOldest) {
             lvl.total_qty -= maker.qty;
+            lvl.hidden_qty -= maker.hidden_qty;
             index_.erase(maker.id);
             lvl.orders.pop_front();
             ++res.stp_cancels;
             continue;
           }
-          // CancelBoth
           lvl.total_qty -= maker.qty;
+          lvl.hidden_qty -= maker.hidden_qty;
           index_.erase(maker.id);
           lvl.orders.pop_front();
           remaining = 0;
@@ -429,8 +436,20 @@ class BaselineBook {
         sink(Trade{req.timestamp, maker.id, req.order_id, maker_px, fill, req.side});
 
         if (maker.qty == 0) {
-          index_.erase(maker.id);
-          lvl.orders.pop_front();
+          if (maker.hidden_qty > 0) {
+            // Iceberg replenishment: reveal next clip and move to back of FIFO queue.
+            const Qty clip = std::min(maker.peak_qty, maker.hidden_qty);
+            maker.qty = clip;
+            maker.hidden_qty -= clip;
+            lvl.total_qty += clip;
+            lvl.hidden_qty -= clip;
+            if (lvl.orders.size() > 1) {
+              lvl.orders.splice(lvl.orders.end(), lvl.orders, lvl.orders.begin());
+            }
+          } else {
+            index_.erase(maker.id);
+            lvl.orders.pop_front();
+          }
         }
       }
 
@@ -440,16 +459,27 @@ class BaselineBook {
     }
   }
 
-  void insert_resting(OrderId id, Side side, Price price, Qty qty, Timestamp ts, TraderId tid) {
+  void insert_resting(OrderId id, Side side, Price price, Qty total_qty, Timestamp ts,
+                      TraderId tid, Qty peak_qty) {
+    Qty vis = total_qty;
+    Qty hid = 0;
+    Qty pk = 0;
+    if (peak_qty > 0 && peak_qty < total_qty) {
+      vis = peak_qty;
+      hid = total_qty - peak_qty;
+      pk = peak_qty;
+    }
     if (side == Side::Buy) {
       Level& lvl = bids_[price];
-      lvl.orders.push_back(Order{id, qty, ts, tid});
-      lvl.total_qty += qty;
+      lvl.orders.push_back(Order{id, vis, hid, pk, ts, tid});
+      lvl.total_qty += vis;
+      lvl.hidden_qty += hid;
       index_.emplace(id, Locator{side, price, std::prev(lvl.orders.end())});
     } else {
       Level& lvl = asks_[price];
-      lvl.orders.push_back(Order{id, qty, ts, tid});
-      lvl.total_qty += qty;
+      lvl.orders.push_back(Order{id, vis, hid, pk, ts, tid});
+      lvl.total_qty += vis;
+      lvl.hidden_qty += hid;
       index_.emplace(id, Locator{side, price, std::prev(lvl.orders.end())});
     }
   }
@@ -458,6 +488,7 @@ class BaselineBook {
     if (loc.side == Side::Buy) {
       auto lvl_it = bids_.find(loc.price);
       lvl_it->second.total_qty -= loc.order_it->qty;
+      lvl_it->second.hidden_qty -= loc.order_it->hidden_qty;
       lvl_it->second.orders.erase(loc.order_it);
       if (lvl_it->second.orders.empty()) {
         bids_.erase(lvl_it);
@@ -465,6 +496,7 @@ class BaselineBook {
     } else {
       auto lvl_it = asks_.find(loc.price);
       lvl_it->second.total_qty -= loc.order_it->qty;
+      lvl_it->second.hidden_qty -= loc.order_it->hidden_qty;
       lvl_it->second.orders.erase(loc.order_it);
       if (lvl_it->second.orders.empty()) {
         asks_.erase(lvl_it);
