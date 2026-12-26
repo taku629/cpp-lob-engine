@@ -1,5 +1,10 @@
 # cpp-lob-engine
 
+[![CI](https://github.com/taku629/cpp-lob-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/taku629/cpp-lob-engine/actions/workflows/ci.yml)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
+![Zero Allocation](https://img.shields.io/badge/hot--path%20allocs-0-brightgreen)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A deterministic, zero-allocation **C++20 Level-3 Limit Order Book, Matching Engine, NASDAQ TotalView-ITCH 5.0 Binary Decoder, Inline Microstructure Signal Engine, and Lock-Free SPSC Replay Pipeline**, benchmarked honestly against an idiomatic STL reference implementation.
 
 ## Highlights
